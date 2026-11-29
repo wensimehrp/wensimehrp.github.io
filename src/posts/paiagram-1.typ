@@ -1,7 +1,7 @@
 #import "../mod.typ": *
 #show: wstemplate.with(
   title: "Paiagram 1: Abandoning ECS",
-  description: "Immutable data structures.",
+  description: "Commands? No. We have immutable data structures.",
   created: datetime(year: 2026, month: 11, day: 28),
   tags: ("rust", "paiagram"),
   author: jeremy-gao,
