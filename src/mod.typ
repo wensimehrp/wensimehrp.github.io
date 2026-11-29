@@ -27,7 +27,10 @@
   }
   // phew; the main part
   html.header(class: "mb-5", {
-    title(args.title)
+    html.hgroup(class: "mb-13", {
+      title(args.title)
+      html.p(class: "text-xl -mt-5", args.description)
+    })
     html.style(
       ```css
       time::before {
