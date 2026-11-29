@@ -72,12 +72,10 @@ exit 0
           "prose-stone",
           "prose-headings:font-[Libertinus_Serif_Display]",
           "dark:prose-invert",
-          "prose-pre:border",
           "prose-pre:bg-transparent",
           "prose-pre:text-slate-800",
           // they only work with the exclamation point for some reason
           "dark:prose-pre:!bg-black",
-          "dark:prose-pre:!border-transparent",
           "dark:prose-pre:!text-white",
           "prose-pre:rounded-none",
           "prose-a:decoration-1",
