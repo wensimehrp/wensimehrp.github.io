@@ -27,7 +27,7 @@ jobs:
         run: time ./dist.typ compile
 
       - uses: actions/configure-pages@v4
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: "./dist"
       - uses: actions/deploy-pages@v4
