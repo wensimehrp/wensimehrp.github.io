@@ -23,7 +23,7 @@ designing a world model that satisfies all the following:
 - supports multiuser collaboration.
 
 These are the reasons why I used immutable data structures. Before discussing them, I want to first
-talk about few design patterns that I tried in Paiagram, and why I eventually abandoned them.
+talk about a few design patterns that I tried in Paiagram, and why I eventually abandoned them.
 
 = ECSes Are Not That Convenient
 
@@ -35,7 +35,7 @@ talk about few design patterns that I tried in Paiagram, and why I eventually ab
   ```rust
   struct MyDatum {
       foo: f64,           // 8 bytes
-      bar: bool,          // 1 bytes
+      bar: bool,          // 1 byte
       baz: Vec<BlaBlaBla> // Vec itself is 24 bytes on a 64-bit machine
   }
 
@@ -92,86 +92,126 @@ talk about few design patterns that I tried in Paiagram, and why I eventually ab
 I set "high performance" as one of the main goals for the world model. At a first glance, the _SoA_
 paradigm, or _structure of arrays_#soa-footnote, seemed like a good choice. It was also the reason
 why I chose Bevy ECS, or Entity--Component--System, as it uses SoA under the hood. I even mentioned
-bevy as "the magic trick that makes everything run faster" in the #link(
-  <paiagram-0-with-bevy>,
-)[previous blog post], and that was simply incorrect.
+bevy as "the magic trick that makes everything run faster" in the #link(<paiagram-0-with-bevy>)[
+  previous blog post], and that was simply incorrect.
 
-The point of an ECS is to separate the app into entities, components, and systems. Entities are
-individuals that can carry different components; components are simply the data in the program, and
-systems are procedures that operate on components. A system may add or remove a component to or from
-an entity, or mutate a component.
+An ECS separates the app and its data into _entities_, _components_, and _systems_. Entities are
+individuals that carry different components; components are simply the data in the program; systems
+are procedures that operate on components. A system may add or remove a component to or from an
+entity, or mutate a component on an entity.
 
 The ECS paradigm is best when the app frequently accesses homogeneous data and processes them in
 batches. While this is true for many types of games, as they tend to share similar components across
-different entities, Paiagram processes individual datums#footnote[Do we use this word?] and access
-them via IDs most of the time. Furthermore, each group of entities in Paiagram carries their _unique
-set_ of data. It obviously wouldn't make sense for a map to have a trip schedule component, and that
+different entities, Paiagram processes individual datums#footnote[Do we use this word?] and accesses
+them via IDs most of the time. Furthermore, each group of entities in Paiagram carries its unique
+set of data. It obviously wouldn't make sense for a map to have a trip schedule component, and that
 same thing repeating on every single group makes ECS awkward to use.
 
 There are more pitfalls to Bevy's ECS:
 
 - Bevy's entities are not ordered in memory.
-- Each query to the ECS requires a lot of `.unwrap()`s to get the underlying data type, or at least
-  early returns. _Their type can't be guaranteed by the Type system since each piece of data (trip,
-  station, route, notes, etc.) share the same Key type (Entity)_. #footnote[
+- Each query to the ECS requires many `.unwrap()`s to get the underlying data, or at least early
+  returns. _Their type can't be guaranteed by the Type system since each piece of data (trip,
+  station, route, notes, etc.) shares the same Key type (Entity)_. #footnote[
     I tried using #link(
       "https://docs.rs/moonshine-core/latest/moonshine_core/#-moonshine-kind",
     )[`moonshine-kind`] to wrap my entities, but it was an extremely erroneous approach.
-  ]. This leads to multiple annoying type-check passes.
+  ]. This leads to many annoying type-check passes.
 - Undo/Redo becomes tedious as it is impossible to insert an old Entity into the World.
-- It is a game engine, not a library. Bevy introduces much hidden bloat.
+- Bevy is a game engine, not a library. Bevy introduces much hidden bloat.
 
 #let bevy-ftn = footnote[
   #let aba = link("https://en.wikipedia.org/wiki/ABA_problem")[ABA problem]
   #let bevy-ent = link("https://docs.rs/bevy_ecs/0.20.1/src/bevy_ecs/entity/mod.rs.html#424")[The
     `Entity` type in Bevy]
   Bevy's internal design is more complicated than what I've covered here. Inside Bevy, different
-  entities with the same set types of components are grouped into the same _archetype_; the
-  underlying storage for each component can be either an #link(
+  entities with the same types of components are grouped into the same _archetype_; the underlying
+  storage for each component can be either an #link(
     "https://docs.rs/bevy/latest/bevy/prelude/derive.Component.html",
   )[array or a hash map]; #bevy-ent is composed of `EntityIndex` and `EntityGeneration` to prevent
-  the #aba. since I've only used Bevy for three months, I can't make any guarantees that what I have
+  the #aba. Since I've only used Bevy for three months, I can't make any guarantees that what I have
   here is 100% accurate. You may chcek out https://bevy.org for more information on the engine's
   internal design.
 ]
 
-So ECS didn't work for me, but I should be able to use SoA without ECS right?
+So ECS didn't work for me. However, SoA has these theoretical benefits, so I should be able to use
+SoA without ECS right?
 
 = A Custom SoA World
 
-SoA only works well with direct numerical indices, i.e. `usize`, `u32`, and `u64`. This is a not an
+SoA only works well with direct numerical indices, i.e. `usize`, `u32`, and `u64`. This is not an
 issue for Bevy and its ECS, since it's possible to directly query the components attached to an
-entity by indexing the ECS world using `Entity` #bevy-ftn. Although I removed Bevy, I still liked
-the SoA structure mainly because of its _theoretical_ benefits, so I came up with this:
+entity by indexing the ECS world using `Entity` #bevy-ftn. I still liked the SoA structure after
+removing Bevy mainly because of its _theoretical_ benefits, so I came up with this:
 
 ```rust
 struct TripCollection {
     indexes: HashMap<TripKey, usize>,
     keys: Vec<TripKey>,
+    // our ordinary data section
     names: Vec<String>,
     schedules: Vec<TripSchedule>,
     service_classes: Vec<Option<ServiceClassKey>>,
     // ... more fields if I want to add them
 }
+
+struct TripBorrow<'a> {
+    name: &'a String,
+    schedule: &'a TripSchedule,
+    service_class: &'a Option<ServiceClassKey>
+}
 ```
 
-The new `TripCollection` struct now has two extra fields to maintain: `indexes`, and `keys`.
+The `indexes` field makes the collection indexable:
 
-_TODO_
+```rust
+impl TripCollection {
+    fn get<'a>(&'a self, key: &TripKey) -> Option<TripBorrow<'a>> {
+        self.indexes.get(key).map(|&idx| TripBorrow {
+            name:          &self.names[idx],
+            schedule:      &self.schedules[idx],
+            service_class: &self.service_classes[idx],
+        })
+    }
+}
+```
+
+... and the `keys` field makes the collection iterable:
+
+```rust
+impl TripCollection {
+    fn iter<'a>(&'a self) -> impl Iterator<Item = (TripKey, TripBorrow<'a>)> {
+        (0..self.keys.len()).map(|idx| (
+            self.keys[idx],
+            TripBorrow {
+                name:          &self.names[idx],
+                schedule:      &self.schedules[idx],
+                service_class: &self.service_classes[idx],
+            }
+        ))
+    }
+}
+```
+
+However, the trips in `TripCollection` aren't ordered. This structure also makes parallelism
+somewhat difficult, unless I wrap the `HashMap` and `Vec`s in `Arc`... It works, but it was hard to
+change or interact with.
+
+Let's leave the world structure behind and look at how IDs are generated instead. Spoiler: I used a
+different approach, and it solved all six of my requirements simultaneously.
 
 = Persistent Keys
 
-Let's say we have a world. The world has some data. For the sake of convenience, it's better to let
-the user take a _reference_ to the data instead of giving the user the data themselves. Thus, we can
-use some IDs to reference the data. But how to design the ID?
+We have a world. The world has some data. For the sake of convenience, it's better to let the user
+take a _reference_ to the data instead of giving the user the data themselves. Thus, we can use some
+IDs to reference the data. But how to design the ID?
 
-This is our scenario:
+These are the requirements:
 - The ID should be small.
-- The ID should be independent of the properties assigned with the item, i.e., don't use names as
-  IDs.
+- The ID should be independent of the properties assigned to the item, i.e., don't use names as IDs.
 - Multiple clients need to work at the same time, thus the IDs must not collide.
 
-We can start with a strictly incremental counter deployed in a central server, which would act as a
+We can start with a strictly incremental counter deployed on a central server, which would act as a
 registry that stores how many keys we have issued so far. In this setting, each client would request
 a new key each time they want to insert something. However, multiple clients will race against each
 other simply to generate new keys, which leads to significant lags.
@@ -186,7 +226,7 @@ some practical benefits:
 - It does not rely on a local random number generator #footnote[
     To be frank, using a timestamp actually introduces more problems. In theory, this schema
     generates zero colliding IDs within its range; however, a client's internal timestamp might leap
-    backwards, which means it might collide with an existing ID. I haven't ran into such problems
+    backwards, which means it might collide with an existing ID. I haven't run into such problems
     yet, and they are quite rare in general. Yet, they are definitely more common than RNG
     collisions.
   ].
@@ -216,7 +256,7 @@ some practical benefits:
 This way, there would be 65k available IDs each centisecond. The downside of it is if the client
 runs out of IDs for this centisecond, it would have to wait until the next centisecond -- which is
 not a problem for our scale at all! In fact, this is the exact method Twitter #footnote[I like the
-  word Twitter, becasue it portrays the saying 树林子大了什么鸟都有.] used to generate #link(
+  word Twitter. You know, 树林子大了什么鸟都有.] used to generate #link(
   "https://en.wikipedia.org/wiki/Snowflake_ID",
 )[unique IDs] for their posts.
 
@@ -238,7 +278,7 @@ enum Command {
     RemoveTrain(..),
     ShiftTripTime(..),
     // A macro that contains many commands
-    // In reailty it is better to use Box<[Command]> to avoid accident pushes
+    // In reality it is better to use Box<[Command]> to avoid accidential pushes
     Macro(Vec<Command>)
 }
 
@@ -278,17 +318,17 @@ components simply take a reference to the world and return a single `Command`, t
 `Command::Macro` variant. The app then produces a countercommand when committing a command, and that
 countercommand would be pushed into an undo stack.
 
-But Paiagram grows and gets complicated; manually wiring each command to a countercommand introduces
-_a lot_ of bugs. There are more drawbacks to commands in general:
+But Paiagram grows and gets complicated, and manually wiring each command to a countercommand
+introduces _a lot_ of bugs. There are more drawbacks to commands in general:
 
 - The countercommand must store cached data accordingly, which sometimes leads to interesting
   results. For example, removing a station might result in a giant macro that includes one
   `InsertStation` and fifty `InsertTrip`s.
 - Some command variant might be huge. Though this could be solved by wrapping the variant in a `Box`
-  smart pointer. Commands don't need to be fast anyways.
-- Changing the internal representation of one command meaning rewriting the mapping logic and
-  changing another command's internals. A lot of the logic is already available somewhere else in
-  the codebase, and the command system is just duplicating them.
+  smart pointer. Commands don't need to be fast anyway.
+- Changing the internal representation of one command means rewriting the mapping logic and changing
+  another command's internals. A lot of the logic is already available somewhere else in the
+  codebase, and the command system is just duplicating it.
 
 So, could there be a way to account all edits without having to list each edit individually?
 
@@ -296,7 +336,7 @@ So, could there be a way to account all edits without having to list each edit i
 
 #let imbl-ftn = footnote[See more details at https://docs.rs/imbl]
 
-I found immutable data structures the solution to undo and redos.
+I found immutable data structures the solution for undos and redos.
 
 Immutable data structures are data structures which can be copied and modified efficiently without
 altering the original #imbl-ftn. The simplest example of an immutable data structure might be a cons
@@ -307,8 +347,8 @@ list:
 == OrdMap
 
 #let complexity-ftn = footnote[Like Rust's ```rust std::collections::BTreeMap```, most operations on
-  `OrdMap` is $O(log n)$. However, most operations on `imbl`'s `HashMap` is not $O(1)$, instead they
-  are also $O(log n)$ as they were implemented as trees.
+  `OrdMap` is $O(log n)$. However, most operations on `imbl`'s `HashMap` are not $O(1)$, instead
+  they are also $O(log n)$ as they were implemented as trees.
 
   But we don't really need to care about the complexity of data structures for Paiagram's data
   sizes...
@@ -323,18 +363,18 @@ timestamps, the pairs in the map are sorted based on the key's creation time.
 #footnote[
   So this is a Rust course eh?
 
-  This section is for people who don't know ownerships. If you are already comfortable with
-  ownerships, feel free to skip this footnote.
+  This section is for people who don't know ownership. If you are already comfortable with
+  ownership, feel free to skip this footnote.
 
-  _DISCLAIMER: I am not a professional Rust programmer, thus the following can contain error._
+  _DISCLAIMER: I am not a professional Rust programmer, thus the following may contain errors._
 
   Ownership is a bit of a complicated topic, and in order to understand the reason why OrdMap is
-  useful it is important to understand how ownerships work. While #link(
+  useful it is important to understand how ownership work. While #link(
     "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
   )[the official documentation] has a thorough explanation on it, relevant to our situation, a
   variable may _own_ or _borrow_ a piece of data. It is usually easier to work with _owned_ data
-  instead of _borrowed_ data, as owned data tend to have less lifetime issues. A full ownership of a
-  variable on a data usually implies the following:
+  instead of _borrowed_ data, as owned data tends to have fewer lifetime issues. A full ownership of
+  a variable on a data usually implies the following:
 
   - The variable that owns the data can _read_ the data.
   - The variable that owns the data can _mutate_ the data.
@@ -347,7 +387,7 @@ timestamps, the pairs in the map are sorted based on the key's creation time.
   - Can `x` read the data from the structure? Sure it can.
   - Can `x` mutate the data? It can by doing the following:
     - Creating a new clone of the data.
-    - Modifying the clone and let itself point to the new clone.
+    - Modifying the clone and letting itself point to the new clone.
   - Can `x` transfer the ownership to another variable? Sure it can.
 
   #html.div(class: "mx-auto w-fit")[_IMAGE TODO, I will draw it myself_]
@@ -363,7 +403,7 @@ timestamps, the pairs in the map are sorted based on the key's creation time.
 
   Using such data structures makes some function signatures extremely simple: instead of having to
   take a reference (immutable or mutable), any APIs that need to interact with the world can simply
-  _consume_ the world and take the ownership:
+  _consume_ the world and take ownership:
 
 
   ```rust
@@ -391,11 +431,11 @@ IO are separate topics of their own.
 `OrdMap` is thread safe. This means different procedures running on different threads can logically
 own their distinct copy of the world, while still sharing data and saving RAM.
 
-Let's say the user runs an extension that changes something in the world. The extension could take
-much time to run, so we'd have to run it in a separate thread with its own (shared) copy of the
+Let's say the user runs an extension that changes something in the world. The extension could take a
+long time to run, so we'd have to run it in a separate thread with its own (shared) copy of the
 world. The app now has to merge the changes into the main world after the extension finishes
 running. But where? Unfortunately, the answer would be the main thread, as merging the world on any
-threads other than the main thread would introduce significant synchronization problems, and
+thread other than the main thread would introduce significant synchronization problems, and
 potentially destroy the world.
 
 If the merge is not performed on the main thread, then the main thread might dispatch a new task
@@ -460,8 +500,8 @@ I liked history classes in middle school. I also like the way history is managed
 structures.
 
 Because the entire world is a set of immutable `OrdMap`s, each time the user performs an action, the
-app simply clones the current world and store it in the history stack. Because each edit only
-changes a limited amount of fields, and common structures are shared between `OrdMap`s, the cost of
+app simply clones the current world and stores it in the history stack. Because each edit only
+changes a limited number of fields, and common structures are shared between `OrdMap`s, the cost of
 each historical snapshot becomes negligible. Every time the user hits redo, the app can simply swap
 the current world state with the previous historical state. #footnote[
   Some single-file #strike[vibecoded] HTML editors also create snapshots for the world and store
@@ -484,14 +524,14 @@ Pretty cool right? Except Paiagram won't do that anymore.
 In the future, each undo and redo will be implemented as a
 ```rust (PrevWorld, WorldWithEditApplied)``` tuple. We can process undos and redos the same way we
 process data coming from another thread and from the network. This way, not only can we simplify the
-code, it also prevents further desyncs.
+code, we can also prevent further desyncs.
 
 = One Year of Paiagram
 
 So that pretty much wraps up the main architectural changes in Paiagram since June. I found
 immutable data structures to be the only working solution for Paiagram's case. It is also a great
-solution. Of course, there are a lot more that I didn't cover in this post. I have been implementing
-most of the UX features before June. They probably deserve their separate blog post.
+solution. Of course, there is a lot more that I didn't cover in this post. I implemented most of the
+UX features before June. They probably deserve their separate blog post.
 
 I created the first commit on Nov. 4, 2025 PT. Over the last 12 months, I've made all kinds of
 changes to the app; though my focus sometimes shifted. I took many detours, including learning Typst
@@ -499,7 +539,7 @@ HTML export, making a custom documentation framework, and building more sites --
 covered in a separate post.
 
 I don't have much experience in writing large apps, nor am I familiar with Rust itself. At the end
-of the day, I am only a first year in CS. Still, I enjoyed building, failing, and learning new stuff
+of the day, I am only a first-year in CS. Still, I enjoyed building, failing, and learning new stuff
 in the process.
 
 Thank you for reading my blog post. You can proceed to the footnotes section for some random
