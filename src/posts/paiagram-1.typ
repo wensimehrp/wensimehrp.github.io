@@ -1,8 +1,8 @@
 #import "../mod.typ": *
 #show: wstemplate.with(
-  title: "Paiagram 1: World Design",
+  title: "Paiagram 1: Abandoning ECS",
   description: "Immutable data structures.",
-  created: datetime(year: 2026, month: 11, day: 22),
+  created: datetime(year: 2026, month: 11, day: 28),
   tags: ("rust", "paiagram"),
   author: jeremy-gao,
 )
@@ -12,79 +12,112 @@ visualizing transport timetables. Visit #elink("https://paiagram.com") to try ou
 
 All editors have a "world", which is the centralized storage of the current editing state. A text
 editor's world would be the current text edit buffer. Paiagram's world is the trips, routes, nodes,
-and intervals that construct the transit network. The most difficult part during the development of
-Paiagram was designing a world model that satisfies all the following:
+and intervals that construct the transit network. The most difficult part during development was
+designing a world model that satisfies all the following:
 
-- is fast
-- is lightweight, even when I need to use it across multiple threads
-- can be (de)serialized via serde
-- supports undo and redo
+- is fast.
+- is lightweight, even when I need to use it across multiple threads.
+- can be (de)serialized via serde.
+- supports undo and redo.
 - supports extensions.
 - supports multiuser collaboration.
 
 These are the reasons why I used immutable data structures. Before discussing them, I want to first
 talk about few design patterns that I tried in Paiagram, and why I eventually abandoned them.
 
-= SoAs Are Not That Convenient
+= ECSes Are Not That Convenient
+
+#let soa-footnote = footnote[
+  The most common way to store some data is _array of structures_, or AoS for short. It is the
+  reverse of _structure of arrays_. The idea of AoS is to store data inside a big vector, and each
+  datum#footnote[Do we even use this word?] would be a structure containing some fields:
+
+  ```rust
+  struct MyDatum {
+      foo: f64,           // 8 bytes
+      bar: bool,          // 1 bytes
+      baz: Vec<BlaBlaBla> // Vec itself is 24 bytes on a 64-bit machine
+  }
+
+  /// The storage for all MyDatum
+  struct Data(Vec<MyDatum>);
+
+  // and when the app wants to access it...
+  let data = Data(..);
+  let datum_index = 50; // arbitrary number
+  let datum: &MyDatum = &data.0[datum_index];
+  ```
+
+  Because of alignments and other issues, the overall size of MyDatum would be bigger than 8 bytes +
+  1 byte + 24 bytes = 33 bytes. On my machine, Rust would insert 7 extra bytes and make it 40 bytes
+  in total. Data alignment is more complicated than what I've covered here. For more details, check
+  out #link("https://en.wikipedia.org/wiki/Data_structure_alignment")[this article] on Wikipedia.
+
+  SoA reverses this design. Instead of storing _structures_ in _arrays_, SoA instead stores _arrays_
+  in _structures_:
+
+  ```rust
+  struct Data {
+      foo: Vec<f64>,
+      bar: Vec<bool>,
+      baz: Vec<Vec<BlaBlaBla>>,
+  }
+
+  // and when the app wants to access it...
+  let data = Data {..};
+  let datum_index = 50; // arbitrary number
+  let foo: &f64            = &data.foo[datum_index];
+  let bar: &bool           = &data.bar[datum_index];
+  let baz: &Vec<BlaBlaBla> = &data.baz[datum_index];
+
+  // we can even resemble the structure afterwards
+  struct MyDatum<'a> {
+      foo: &'a f64, // we use &'a f64 instead of f64 for demonstration purposes only
+      bar: &'a bool,
+      baz: &'a Vec<BlaBlaBla>
+  }
+
+  let my_datum = MyDatum { foo, bar, baz };
+  // and pass my_datum into something that needs to process all three fields...
+  ```
+
+  Each piece of data is stored directly against each other in RAM, which leaves no space for
+  padding.
+
+  SoA is widely used in game engines because many procedures in a game tend to access the same type
+  of data and process them in batches. However, this paradigm did not work with Paiagram. Continue
+  in the post to find out why :-).
+]
 
 I set "high performance" as one of the main goals for the world model. At a first glance, the _SoA_
-paradigm, which stands for _structure of arrays_, seemed like a good choice.
+paradigm, or _structure of arrays_#soa-footnote, seemed like a good choice. It was also the reason
+why I chose Bevy ECS, or Entity--Component--System, as it uses SoA under the hood. I even mentioned
+bevy as "the magic trick that makes everything run faster" in the #link(
+  <paiagram-0-with-bevy>,
+)[previous blog post], and that was simply incorrect.
 
-The most common way to store some data is _array of structures_, or AoS for short. It is the reverse
-of _structure of arrays_. The idea of AoS is to store the data inside a big vector, and each
-datum#footnote[Do we even use this word?] would be a structure containing some fields:
+The point of an ECS is to separate the app into entities, components, and systems. Entities are
+individuals that can carry different components; components are simply the data in the program, and
+systems are procedures that operate on components. A system may add or remove a component to or from
+an entity, or mutate a component.
 
-```rust
-struct MyDatum {
-    foo: f64,           // 8 bytes
-    bar: bool,          // 1 bytes
-    baz: Vec<BlaBlaBla> // Vec itself is 24 bytes on a 64-bit machine
-}
+The ECS paradigm is best when the app frequently accesses homogeneous data and processes them in
+batches. While this is true for many types of games, as they tend to share similar components across
+different entities, Paiagram processes individual datums#footnote[Do we use this word?] and access
+them via IDs most of the time. Furthermore, each group of entities in Paiagram carries their _unique
+set_ of data. It obviously wouldn't make sense for a map to have a trip schedule component, and that
+same thing repeating on every single group makes ECS awkward to use.
 
-/// The storage for all MyDatum
-struct Data(Vec<MyDatum>);
-```
-
-Because of alignments and other issues, the overall size of MyDatum would be bigger than 8 bytes + 1
-byte + 24 bytes = 33 bytes. On my machine, Rust would insert 7 extra bytes and make it 40 bytes in
-total #footnote[Data alignment is more complicated than what I've covered here. For more details,
-  check out #link("https://en.wikipedia.org/wiki/Data_structure_alignment")[this article] on
-  Wikipedia.].
-
-SoA reverses this design. Instead of storing _structures_ in _arrays_, SoA instead stores _arrays_
-in _structures_:
-
-```rust
-struct Data {
-    foo: Vec<f64>,
-    bar: Vec<bool>,
-    baz: Vec<BlaBlaBla>,
-}
-```
-
-Each piece of data is stored directly against each other in RAM, which leaves no space for padding.
-In addition, this pattern is also particularly well for procedures that operate only on one field.
-
-Structure of arrays (and to an extent, the Entity--Component--System paradigm), is best when the app
-frequently accesses homogeneous data and processes them in batches. While this is true for many
-types of games, as they tend to share similar components across different entities, each entity in
-Paiagram carries its _unique set_ of data, and the components of different types of entities are
-barely shareable.
-
-There are more pitfalls to SoA.
-
-In the #link(<paiagram-0-with-bevy>)[previous blog post], I said that I will use Bevy because it is
-"the magic trick that makes everything run faster." I removed Bevy six months later because of these
-reasons:
+There are more pitfalls to Bevy's ECS:
 
 - Bevy's entities are not ordered in memory.
 - Each query to the ECS requires a lot of `.unwrap()`s to get the underlying data type, or at least
-  early returns. _Their type also can't be guaranteed by the Type system since each piece of data
-  (trip, station, route, notes, etc.) share the same Key type (Entity)_. #footnote[
+  early returns. _Their type can't be guaranteed by the Type system since each piece of data (trip,
+  station, route, notes, etc.) share the same Key type (Entity)_. #footnote[
     I tried using #link(
       "https://docs.rs/moonshine-core/latest/moonshine_core/#-moonshine-kind",
-    )[`moonshine-kind`] to wrap around my entities, but it was an extremely erroneous approach.
-  ]. This leads to multiple type-check passes and they are annoying.
+    )[`moonshine-kind`] to wrap my entities, but it was an extremely erroneous approach.
+  ]. This leads to multiple annoying type-check passes.
 - Undo/Redo becomes tedious as it is impossible to insert an old Entity into the World.
 - It is a game engine, not a library. Bevy introduces much hidden bloat.
 
@@ -102,12 +135,14 @@ reasons:
   internal design.
 ]
 
+So ECS didn't work for me, but I should be able to use SoA without ECS right?
+
+= A Custom SoA World
+
 SoA only works well with direct numerical indices, i.e. `usize`, `u32`, and `u64`. This is a not an
 issue for Bevy and its ECS, since it's possible to directly query the components attached to an
-entity by indexing the ECS world using `Entity` #bevy-ftn.
-
-Although I removed Bevy, I still like the SoA structure mainly because of its _theoretical_
-benefits. I ended up with this:
+entity by indexing the ECS world using `Entity` #bevy-ftn. Although I removed Bevy, I still liked
+the SoA structure mainly because of its _theoretical_ benefits, so I came up with this:
 
 ```rust
 struct TripCollection {
@@ -116,51 +151,72 @@ struct TripCollection {
     names: Vec<String>,
     schedules: Vec<TripSchedule>,
     service_classes: Vec<Option<ServiceClassKey>>,
-    // ...
+    // ... more fields if I want to add them
 }
 ```
 
-_TODO_
+The new `TripCollection` struct now has two extra fields to maintain: `indexes`, and `keys`.
 
-Summary:
-- We have persistent keys but because entities want to solve the aba problem we can't insert an old
-  key into the world to do undo and redo
-- also makes slotmap unusable
+_TODO_
 
 = Persistent Keys
 
 Let's say we have a world. The world has some data. For the sake of convenience, it's better to let
 the user take a _reference_ to the data instead of giving the user the data themselves. Thus, we can
-use some IDs to reference the data.
+use some IDs to reference the data. But how to design the ID?
 
-But how to design the ID?
+This is our scenario:
+- The ID should be small.
+- The ID should be independent of the properties assigned with the item, i.e., don't use names as
+  IDs.
+- Multiple clients need to work at the same time, thus the IDs must not collide.
 
-Let's start with a strictly incremental counter. In this way, we would have a central registry that
-stores how many keys we have issued so far, and we can request a new key each time we want to insert
-something. However, multiple clients will race against each other simply to generate new keys, which
-leads to significant lags #footnote[
-  This isn't really a problem when there's only one client, and we can use `AtomicUsize` instead.
-].
-
-Another way is to simply use the name of something, say the name of a train trip "ICE 999" or
-"G6666". But names change, and relying on something that would change often causes desyncs.
+We can start with a strictly incremental counter deployed in a central server, which would act as a
+registry that stores how many keys we have issued so far. In this setting, each client would request
+a new key each time they want to insert something. However, multiple clients will race against each
+other simply to generate new keys, which leads to significant lags.
 
 The solution is to use an ID that can be generated based on resources that are available in each
-client, instead of some centralized authority. I chose the combination of timestamp + client order +
-local counter over random entropy (e.g. UUID v4) because it provides some practical benefits:
+client, instead of some centralized authority. I chose the combination of timestamp in
+centiseconds + client order + local counter over random entropy (e.g. UUID v4) because it provides
+some practical benefits:
 
-- Keys can be ordered based on their timestamp.
-- It does not rely on a local random number generator.
+- Keys can be ordered based on their timestamp. New keys' bit representation is generally larger
+  than that of old keys.
+- It does not rely on a local random number generator #footnote[
+    To be frank, using a timestamp actually introduces more problems. In theory, this schema
+    generates zero colliding IDs within its range; however, a client's internal timestamp might leap
+    backwards, which means it might collide with an existing ID. I haven't ran into such problems
+    yet, and they are quite rare in general. Yet, they are definitely more common than RNG
+    collisions.
+  ].
 
-This way, there would be 65k available IDs for each centisecond. The downside is that if the client
-ran out of IDs for this centisecond, it would have to wait for the next centisecond -- which is not
-a problem for our scale at all!#footnote[
-  To be frank, using a timestamp actually introduces more problems. A client's internal timestamp
-  might leap backwards, which means it might collide with an existing ID. I haven't ran into such
-  problems yet, and they are quite rare in general. Yet, they are definitely more common than RNG
-  collisions.
-]. In fact, this is the exact method Twitter #footnote[I like the word Twitter, becasue it portrays
-  the saying 树林子大了什么鸟都有.] used to generate #link(
+#figure(
+  caption: [Paiagram's Key gen scheme. Out of the 64 available bits, the timestamp uses 42 bits; the
+    client ID uses 6 bits; the local counter uses 16 bits.],
+  html.div(class: "w-fit mx-auto", html.frame[
+    #let w = .5cm
+    #set text(fill: white, weight: "bold")
+    #grid(
+      fill: white,
+      stroke: 1pt + white,
+      inset: .5em,
+      columns: (w,) * 16,
+      align: center + horizon,
+      rows: (w,) * 4,
+      grid.cell(colspan: 6, fill: red)[Timestamp],
+      ..range(42 - 6).map(_ => grid.cell(fill: red)[]),
+      grid.cell(colspan: 6, fill: blue)[Client ID],
+      grid.cell(colspan: 6, fill: navy)[Counter],
+      ..range(16 - 6).map(_ => grid.cell(fill: navy)[]),
+    )
+  ]),
+)
+
+This way, there would be 65k available IDs each centisecond. The downside of it is if the client
+runs out of IDs for this centisecond, it would have to wait until the next centisecond -- which is
+not a problem for our scale at all! In fact, this is the exact method Twitter #footnote[I like the
+  word Twitter, becasue it portrays the saying 树林子大了什么鸟都有.] used to generate #link(
   "https://en.wikipedia.org/wiki/Snowflake_ID",
 )[unique IDs] for their posts.
 
@@ -174,9 +230,9 @@ Traditional models, such as the one #link("https://doc.qt.io/qt-6/qundocommand.h
 require `undo` and `redo` on every command. My initial idea was to map each command to a
 countercommand. For example, the countercommand of `AddTrain` would be `RemoveTrain`, and the
 countercommand of `ShiftTripTime` would be itself. This way, instead of writing `undo` and `redo`,
-we can simply only have `act` on a command:
+we can simply only have `act` on a command.
 
-```rust
+#figure(caption: [Paiagram's Old Command System])[```rust
 enum Command {
     AddTrain(..),
     RemoveTrain(..),
@@ -215,7 +271,7 @@ impl Command {
         }
     }
 }
-```
+```]
 
 The command pattern works particularly well, and doesn't require an extra `undo` method. Any extra
 components simply take a reference to the world and return a single `Command`, thanks to the
@@ -265,7 +321,7 @@ key--value storage #complexity-ftn. Accessing values stored in a `HashMap` is so
 and this behaviour is more predictable than hashes. Additionally, because snowflake IDs start with
 timestamps, the pairs in the map are sorted based on the key's creation time.
 #footnote[
-  So this _is_ a Rust course eh?
+  So this is a Rust course eh?
 
   This section is for people who don't know ownerships. If you are already comfortable with
   ownerships, feel free to skip this footnote.
@@ -416,6 +472,9 @@ the current world state with the previous historical state. #footnote[
   serialize a `Uint8Array`? Base64 encoding? Oh I forgot the fact that you guys like SVGs so much
   and there sure wouldn't be a case when we need to store images.
 
+  But to be fair, it's fine to use those nasty JSON methods for the scale of the problem those
+  editors are trying to solve...
+
   _DISCLAIMER: I don't really know what a CRDT is. From what I know it sounds like a flexible
   JSON-like structure that shares history between copies. I might give it a try in the future._
 ].
@@ -429,16 +488,19 @@ code, it also prevents further desyncs.
 
 = One Year of Paiagram
 
-So that pretty much wraps up the main architectural changes in Paiagram since June. I was
-implementing most of the UX features before June. They probably deserve their separate blog post.
-
-I don't have much experience in writing large apps, nor am I familiar with Rust itself. Still, I
-found immutable data structures to be the only working solution for Paiagram's case. It is also a
-great solution. Of course, there are a lot more that I didn't cover in this post.
+So that pretty much wraps up the main architectural changes in Paiagram since June. I found
+immutable data structures to be the only working solution for Paiagram's case. It is also a great
+solution. Of course, there are a lot more that I didn't cover in this post. I have been implementing
+most of the UX features before June. They probably deserve their separate blog post.
 
 I created the first commit on Nov. 4, 2025 PT. Over the last 12 months, I've made all kinds of
 changes to the app; though my focus sometimes shifted. I took many detours, including learning Typst
 HTML export, making a custom documentation framework, and building more sites --- these will be
-covered in a separate post. I enjoyed building, failing, and learning new stuff in the process.
+covered in a separate post.
 
-Thank you for reading my blog post.
+I don't have much experience in writing large apps, nor am I familiar with Rust itself. At the end
+of the day, I am only a first year in CS. Still, I enjoyed building, failing, and learning new stuff
+in the process.
+
+Thank you for reading my blog post. You can proceed to the footnotes section for some random
+thoughts.
