@@ -2,7 +2,7 @@
 #show: wstemplate.with(
   title: "Paiagram 1: Abandoning ECS",
   description: "Commands? No. We have immutable data structures.",
-  created: datetime(year: 2026, month: 11, day: 28),
+  created: datetime(year: 2026, month: 11, day: 30),
   tags: ("rust", "paiagram"),
   author: jeremy-gao,
 )
@@ -535,8 +535,8 @@ UX features before June. They probably deserve their separate blog post.
 
 I created the first commit on Nov. 4, 2025 PT. Over the last 12 months, I've made all kinds of
 changes to the app; though my focus sometimes shifted. I took many detours, including learning Typst
-HTML export, making a custom documentation framework, and building more sites --- these will be
-covered in a separate post.
+HTML export, making a custom documentation framework, and building more sites ---#footnote[Em dash
+  inserted by human. It's just a piece of punctuation.] these will be covered in a separate post.
 
 I don't have much experience in writing large apps, nor am I familiar with Rust itself. At the end
 of the day, I am only a first-year in CS. Still, I enjoyed building, failing, and learning new stuff
