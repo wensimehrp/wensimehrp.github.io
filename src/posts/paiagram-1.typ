@@ -17,7 +17,7 @@ designing a world model that satisfies all the following:
 
 - is fast.
 - is lightweight, even when I need to use it across multiple threads.
-- can be (de)serialized via serde.
+- can be (de)serialized via #link("https://docs.rs/serde/latest/serde/")[serde].
 - supports undo and redo.
 - supports extensions.
 - supports multiuser collaboration.
