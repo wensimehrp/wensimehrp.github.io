@@ -175,6 +175,7 @@ exit 0
       (<connections>, [Connections]),
       (<about>, [About]),
       (<atom>, [Subscribe to my blog (atom.xml)]),
+      ("https://stats.paiagram.com/share/bnuYObYlHh3fbiGg", [Site Metrics]),
     )
     // update page-abs-links for generating RSS
     #for post in posts {
